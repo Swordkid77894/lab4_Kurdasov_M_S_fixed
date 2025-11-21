@@ -8,8 +8,13 @@
 
 - ✅ Реализовать теплый кэш новостей с TTL 5 минут
 - ✅ Перенести информацию о сессиях пользователей в Redis
-- ✅ Кэшировать данные пользователей для быстрой проверки авторизации
+- ✅ Кэшировать данные пользователей для быстрой проверки авторизации  
 - ✅ Обеспечить логирование операций с кэшем
+
+## 🔧 Исправленные критические замечания
+
+- ✅ **"get_current_user - надо брать пользователя из кэша"** - Dependency теперь сначала проверяет Redis
+- ✅ **"сессии нужно перенести на редис"** - Эндпоинт `/auth/sessions` использует Redis вместо БД
 
 ## 🏗️ Архитектура решения
 FastAPI App
@@ -17,12 +22,12 @@ FastAPI App
 ├── Запрос новостей
 │ ├── Проверка Redis (ключ: news:{skip}:{limit})
 │ ├── Cache HIT → возврат данных из Redis
-│ └── Cache MISS → запрос к PostgreSQL → сохранение в Redis
+│ └── Cache MISS → запрос к БД → сохранение в Redis
 │
 ├── Запрос пользователя
 │ ├── Проверка Redis (ключ: user:{user_id})
 │ ├── Cache HIT → возврат безопасных данных
-│ └── Cache MISS → запрос к PostgreSQL → сохранение в Redis
+│ └── Cache MISS → запрос к БД → сохранение в Redis
 │
 └── Работа с сессиями
 ├── Создание сессии → сохранение в Redis
@@ -30,52 +35,36 @@ FastAPI App
 └── Удаление сессии → удаление из Redis
 
 
-## 📁 Структура файлов
+## 📁 Ключевые компоненты
 
-### Основные компоненты:
+- **`app/redis.py`** - Асинхронный Redis клиент
+- **`app/cache_utils.py`** - Менеджер кэширования (CacheManager)
+- **`app/routers/news.py`** - Роутер новостей с кэшированием
+- **`app/routers/auth.py`** - Роутер аутентификации с кэшированием
+- **`app/dependencies.py`** - Зависимости с кэшированием пользователей
 
-1. **`app/redis.py`** - Клиент Redis с асинхронной поддержкой
-2. **`app/cache_utils.py`** - Менеджер кэширования (CacheManager)
-3. **`app/config.py`** - Конфигурация Redis и TTL
-4. **`app/routers/news.py`** - Роутер новостей с кэшированием
-5. **`app/routers/auth.py`** - Роутер аутентификации с кэшированием
-6. **`docker-compose.yml`** - Конфигурация Redis контейнера
+## 🔧 Реализация кэширования
 
-## 🔧 Ключевые особенности
-
-1.  Кэширование новостей
-
+### 1. Кэширование новостей
 ```python
-# Получение новости с кэшированием
-async def get_news(news_id: int, db: Session = Depends(get_db)):
-    # Сначала проверяем кэш
-    cached_news = await CacheManager.get_cached_news_item(news_id)
+async def get_news_list(skip: int = 0, limit: int = 100):
+    cached_news = await CacheManager.get_cached_news(skip, limit)
     if cached_news:
-        logger.info(f"Cache HIT for news item: {news_id}")
+        logger.info(f"Cache HIT for news: {skip}-{limit}")
         return cached_news
-    
-    # Если нет в кэше - запрос к БД
-    news = db.query(News).filter(News.id == news_id).first()
-    
-    # Сохраняем в кэш на 5 минут
-    await CacheManager.cache_news_item(news_data, news_id)
-    return news
+    # Cache MISS - запрос к БД и сохранение в Redis
 
 2. Кэширование пользователей
 
-# Безопасное кэширование данных пользователя
-safe_user_data = {
-    "id": user.id,
-    "email": user.email,
-    "username": user.username, 
-    "role": user.role,
-    "is_active": user.is_active
-    # Пароль НЕ кэшируется!
-}
-await CacheManager.cache_user(safe_user_data)
+# В get_current_user dependency
+cached_user = await CacheManager.get_cached_user(user_id)
+if cached_user:
+    logger.info(f"Cache HIT for user: {user_id}")
+    return cached_user
 
 3. Кэширование сессий
 # При логине кэшируем сессию
+# При логине
 session_data = {
     "session_id": refresh_token,
     "user_id": user.id,
@@ -99,28 +88,14 @@ python main.py
 
 📊 Логирование
 Система логирует все операции с кэшем:
-
-Cache HIT - данные получены из кэша
-
-Cache MISS - данные получены из БД и закэшированы
-
-News cached - новость сохранена в кэш
-
-User cached - пользователь закэширован
-
-Session cached - сессия сохранена в кэш
-
-🔄 Инвалидация кэша
-Кэш автоматически инвалидируется при:
-
-Создании новой новости
-
-Обновлении существующей новости
-
-Удалении новости
-
-Выходе пользователя (для сессий)
-
+✅ Redis connected successfully
+User 1 registered and cached in Redis
+Cache MISS for news: news:0:100, querying database
+Cache HIT for news: news:0:100
+User 1 logged in, data cached in Redis
+Session cached: session:...
+Retrieved 1 sessions from Redis for user 1
+=
 🛠️ Технологии
 FastAPI - веб-фреймворк
 
@@ -131,15 +106,4 @@ SQLAlchemy - ORM
 Docker - контейнеризация
 
 Python 3.10+ - язык программирования
-
-✅ Результаты
-Ускорение ответов API для часто запрашиваемых данных
-
-Уменьшение нагрузки на базу данных
-
-Прозрачное кэширование с логированием
-
-Поддержка асинхронных операций
-
-Готовность к масштабированию
 
